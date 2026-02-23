@@ -1,0 +1,965 @@
+openapi: 3.1.0
+info:
+  title: Response Ledger API
+  version: 1.0.0
+  description: |
+    Complaint governance infrastructure for fintech support operations.
+    Enforces structured, explainable, stateful complaint prioritization
+    integrated with Zendesk.
+
+servers:
+  - url: http://localhost:8000
+    description: Development
+  - url: https://api.responseledger.io
+    description: Production
+
+tags:
+  - name: webhooks
+    description: Zendesk webhook ingestion
+  - name: tickets
+    description: Ticket scoring and retrieval
+  - name: overrides
+    description: Priority override governance
+  - name: policies
+    description: Policy weight configuration and versioning
+  - name: sla
+    description: SLA monitoring and breach detection
+  - name: dashboard
+    description: Operational dashboard endpoints
+  - name: health
+    description: Health and readiness checks
+
+paths:
+  /health:
+    get:
+      tags: [health]
+      operationId: healthCheck
+      summary: Health check
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /api/v1/webhooks/zendesk:
+    post:
+      tags: [webhooks]
+      operationId: ingestZendeskWebhook
+      summary: Receive Zendesk ticket webhook events
+      description: |
+        Validates the webhook payload and enqueues an async scoring task.
+        Returns immediately with 202 Accepted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ZendeskWebhookPayload"
+      responses:
+        "202":
+          description: Webhook accepted, scoring task enqueued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookAcceptedResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/ValidationError"
+
+  /api/v1/tickets:
+    get:
+      tags: [tickets]
+      operationId: listTickets
+      summary: List scored tickets with filtering
+      parameters:
+        - name: priority
+          in: query
+          schema:
+            $ref: "#/components/schemas/PriorityLevel"
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [open, pending, solved, closed]
+        - name: sla_breach
+          in: query
+          schema:
+            type: boolean
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+      responses:
+        "200":
+          description: Paginated list of scored tickets
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedTicketList"
+
+  /api/v1/tickets/{ticket_id}:
+    get:
+      tags: [tickets]
+      operationId: getTicket
+      summary: Get ticket with full scoring history
+      parameters:
+        - name: ticket_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Ticket with scoring details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TicketDetail"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/tickets/{ticket_id}/scoring-events:
+    get:
+      tags: [tickets]
+      operationId: getTicketScoringEvents
+      summary: Get immutable scoring event log for a ticket
+      parameters:
+        - name: ticket_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: List of scoring events
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ScoringEvent"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/tickets/{ticket_id}/rescore:
+    post:
+      tags: [tickets]
+      operationId: rescoreTicket
+      summary: Trigger event-driven re-scoring of a ticket
+      parameters:
+        - name: ticket_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RescoreRequest"
+      responses:
+        "202":
+          description: Re-scoring task enqueued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskEnqueuedResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/overrides:
+    post:
+      tags: [overrides]
+      operationId: requestOverride
+      summary: Request a priority override
+      description: |
+        Submit an override request with justification.
+        If the override is a downgrade, it requires supervisor approval
+        and enters a pending state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OverrideRequest"
+      responses:
+        "201":
+          description: Override applied or pending approval
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OverrideResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    get:
+      tags: [overrides]
+      operationId: listOverrides
+      summary: List override requests
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [pending, approved, rejected, applied]
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+      responses:
+        "200":
+          description: Paginated list of override requests
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedOverrideList"
+
+  /api/v1/overrides/{override_id}/approve:
+    post:
+      tags: [overrides]
+      operationId: approveOverride
+      summary: Supervisor approves a pending override
+      parameters:
+        - name: override_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OverrideApproval"
+      responses:
+        "200":
+          description: Override approved and applied
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OverrideResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/v1/overrides/{override_id}/reject:
+    post:
+      tags: [overrides]
+      operationId: rejectOverride
+      summary: Supervisor rejects a pending override
+      parameters:
+        - name: override_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OverrideRejection"
+      responses:
+        "200":
+          description: Override rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OverrideResponse"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /api/v1/policies:
+    get:
+      tags: [policies]
+      operationId: listPolicies
+      summary: List policy versions
+      responses:
+        "200":
+          description: List of policy versions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PolicyVersion"
+
+    post:
+      tags: [policies]
+      operationId: createPolicy
+      summary: Create a new policy version with rule weights
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PolicyCreateRequest"
+      responses:
+        "201":
+          description: Policy version created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicyVersion"
+
+  /api/v1/policies/{policy_id}/activate:
+    post:
+      tags: [policies]
+      operationId: activatePolicy
+      summary: Activate a policy version
+      parameters:
+        - name: policy_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Policy activated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PolicyVersion"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/v1/sla/status:
+    get:
+      tags: [sla]
+      operationId: getSlaStatus
+      summary: Get current SLA status across all open tickets
+      responses:
+        "200":
+          description: SLA status summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlaStatusSummary"
+
+  /api/v1/sla/breaches:
+    get:
+      tags: [sla]
+      operationId: getSlaBreaches
+      summary: Get tickets that have breached or are approaching SLA
+      parameters:
+        - name: include_warning
+          in: query
+          schema:
+            type: boolean
+            default: true
+      responses:
+        "200":
+          description: List of SLA breach entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SlaBreachEntry"
+
+  /api/v1/dashboard/priority-heatmap:
+    get:
+      tags: [dashboard]
+      operationId: getPriorityHeatmap
+      summary: Live priority distribution heatmap data
+      responses:
+        "200":
+          description: Priority heatmap data
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PriorityHeatmap"
+
+  /api/v1/dashboard/override-feed:
+    get:
+      tags: [dashboard]
+      operationId: getOverrideFeed
+      summary: Recent override activity feed
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        "200":
+          description: Override activity feed
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/OverrideFeedEntry"
+
+  /api/v1/dashboard/decision-log:
+    get:
+      tags: [dashboard]
+      operationId: getDecisionLog
+      summary: Scoring decision log explorer
+      parameters:
+        - name: ticket_id
+          in: query
+          schema:
+            type: string
+        - name: from_timestamp
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to_timestamp
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+      responses:
+        "200":
+          description: Paginated decision log
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaginatedDecisionLog"
+
+  /api/v1/dashboard/metrics:
+    get:
+      tags: [dashboard]
+      operationId: getDashboardMetrics
+      summary: Aggregate operational metrics
+      responses:
+        "200":
+          description: Dashboard metrics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DashboardMetrics"
+
+components:
+  schemas:
+    PriorityLevel:
+      type: string
+      enum: [critical, high, medium, low]
+
+    HealthResponse:
+      type: object
+      required: [status, version]
+      properties:
+        status:
+          type: string
+          enum: [healthy]
+        version:
+          type: string
+        database:
+          type: string
+          enum: [connected, disconnected]
+        redis:
+          type: string
+          enum: [connected, disconnected]
+
+    ZendeskWebhookPayload:
+      type: object
+      required: [ticket_id, event_type]
+      properties:
+        ticket_id:
+          type: string
+        event_type:
+          type: string
+          enum: [ticket.created, ticket.updated, ticket.status_changed]
+        ticket_subject:
+          type: string
+        ticket_description:
+          type: string
+        ticket_status:
+          type: string
+        ticket_tags:
+          type: array
+          items:
+            type: string
+        requester_id:
+          type: string
+        customer_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    WebhookAcceptedResponse:
+      type: object
+      required: [status, task_id]
+      properties:
+        status:
+          type: string
+          enum: [accepted]
+        task_id:
+          type: string
+
+    TaskEnqueuedResponse:
+      type: object
+      required: [status, task_id]
+      properties:
+        status:
+          type: string
+          enum: [enqueued]
+        task_id:
+          type: string
+
+    ScoringEvent:
+      type: object
+      required:
+        - id
+        - ticket_id
+        - policy_version_id
+        - rule_breakdown
+        - ai_breakdown
+        - state_multipliers
+        - final_score
+        - priority
+        - timestamp
+      properties:
+        id:
+          type: string
+          format: uuid
+        ticket_id:
+          type: string
+        policy_version_id:
+          type: string
+          format: uuid
+        rule_breakdown:
+          type: object
+          additionalProperties:
+            type: number
+          description: "Mapping of rule name to weight contribution"
+        ai_breakdown:
+          type: object
+          properties:
+            raw_adjustment:
+              type: number
+            capped_adjustment:
+              type: number
+            confidence:
+              type: number
+            model:
+              type: string
+            fallback_used:
+              type: boolean
+        state_multipliers:
+          type: object
+          properties:
+            customer_multiplier:
+              type: number
+            system_multiplier:
+              type: number
+            combined:
+              type: number
+        guardrail_applied:
+          type: boolean
+        guardrail_reason:
+          type: string
+          nullable: true
+        final_score:
+          type: number
+        priority:
+          $ref: "#/components/schemas/PriorityLevel"
+        timestamp:
+          type: string
+          format: date-time
+
+    TicketSummary:
+      type: object
+      required: [ticket_id, priority, final_score, status, created_at]
+      properties:
+        ticket_id:
+          type: string
+        priority:
+          $ref: "#/components/schemas/PriorityLevel"
+        final_score:
+          type: number
+        status:
+          type: string
+        sla_status:
+          type: string
+          enum: [within, warning, breached]
+        created_at:
+          type: string
+          format: date-time
+        last_scored_at:
+          type: string
+          format: date-time
+
+    TicketDetail:
+      allOf:
+        - $ref: "#/components/schemas/TicketSummary"
+        - type: object
+          properties:
+            latest_scoring_event:
+              $ref: "#/components/schemas/ScoringEvent"
+            override_history:
+              type: array
+              items:
+                $ref: "#/components/schemas/OverrideResponse"
+            sla_detail:
+              $ref: "#/components/schemas/SlaBreachEntry"
+
+    PaginatedTicketList:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TicketSummary"
+        total:
+          type: integer
+        page:
+          type: integer
+        page_size:
+          type: integer
+
+    OverrideRequest:
+      type: object
+      required: [ticket_id, requested_priority, justification, requested_by]
+      properties:
+        ticket_id:
+          type: string
+        requested_priority:
+          $ref: "#/components/schemas/PriorityLevel"
+        justification:
+          type: string
+          minLength: 10
+        requested_by:
+          type: string
+
+    OverrideResponse:
+      type: object
+      required: [id, ticket_id, previous_priority, requested_priority, status, requested_by, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        ticket_id:
+          type: string
+        previous_priority:
+          $ref: "#/components/schemas/PriorityLevel"
+        requested_priority:
+          $ref: "#/components/schemas/PriorityLevel"
+        justification:
+          type: string
+        status:
+          type: string
+          enum: [pending, approved, rejected, applied]
+        is_downgrade:
+          type: boolean
+        requested_by:
+          type: string
+        approved_by:
+          type: string
+          nullable: true
+        rejection_reason:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        resolved_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    OverrideApproval:
+      type: object
+      required: [approved_by]
+      properties:
+        approved_by:
+          type: string
+
+    OverrideRejection:
+      type: object
+      required: [rejected_by, reason]
+      properties:
+        rejected_by:
+          type: string
+        reason:
+          type: string
+          minLength: 5
+
+    PaginatedOverrideList:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OverrideResponse"
+        total:
+          type: integer
+        page:
+          type: integer
+        page_size:
+          type: integer
+
+    RescoreRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          enum: [manual, policy_change, state_update, escalation]
+
+    PolicyVersion:
+      type: object
+      required: [id, version, rule_weights, is_active, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        version:
+          type: string
+        description:
+          type: string
+        rule_weights:
+          type: object
+          additionalProperties:
+            type: number
+          description: "Mapping of rule name to weight"
+        guardrail_config:
+          $ref: "#/components/schemas/GuardrailConfig"
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        activated_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    GuardrailConfig:
+      type: object
+      properties:
+        prevent_critical_downgrade:
+          type: boolean
+          default: true
+        financial_threshold:
+          type: number
+          description: "Score threshold that triggers mandatory escalation"
+        regulatory_keywords:
+          type: array
+          items:
+            type: string
+          description: "Keywords that trigger regulatory guardrail"
+
+    PolicyCreateRequest:
+      type: object
+      required: [version, rule_weights]
+      properties:
+        version:
+          type: string
+        description:
+          type: string
+        rule_weights:
+          type: object
+          additionalProperties:
+            type: number
+        guardrail_config:
+          $ref: "#/components/schemas/GuardrailConfig"
+
+    SlaStatusSummary:
+      type: object
+      required: [total_open, within_sla, warning, breached]
+      properties:
+        total_open:
+          type: integer
+        within_sla:
+          type: integer
+        warning:
+          type: integer
+        breached:
+          type: integer
+        breach_rate:
+          type: number
+
+    SlaBreachEntry:
+      type: object
+      required: [ticket_id, priority, sla_target_minutes, elapsed_minutes, status]
+      properties:
+        ticket_id:
+          type: string
+        priority:
+          $ref: "#/components/schemas/PriorityLevel"
+        sla_target_minutes:
+          type: integer
+        elapsed_minutes:
+          type: number
+        remaining_minutes:
+          type: number
+        status:
+          type: string
+          enum: [within, warning, breached]
+        first_response_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    PriorityHeatmap:
+      type: object
+      required: [distribution, timestamp]
+      properties:
+        distribution:
+          type: object
+          properties:
+            critical:
+              type: integer
+            high:
+              type: integer
+            medium:
+              type: integer
+            low:
+              type: integer
+        total:
+          type: integer
+        timestamp:
+          type: string
+          format: date-time
+
+    OverrideFeedEntry:
+      type: object
+      required: [override_id, ticket_id, action, actor, timestamp]
+      properties:
+        override_id:
+          type: string
+          format: uuid
+        ticket_id:
+          type: string
+        action:
+          type: string
+          enum: [requested, approved, rejected, applied]
+        previous_priority:
+          $ref: "#/components/schemas/PriorityLevel"
+        new_priority:
+          $ref: "#/components/schemas/PriorityLevel"
+        actor:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+
+    PaginatedDecisionLog:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScoringEvent"
+        total:
+          type: integer
+        page:
+          type: integer
+        page_size:
+          type: integer
+
+    DashboardMetrics:
+      type: object
+      properties:
+        avg_first_response_minutes:
+          type: number
+        total_tickets_scored:
+          type: integer
+        total_overrides:
+          type: integer
+        override_approval_rate:
+          type: number
+        ai_fallback_rate:
+          type: number
+        sla_compliance_rate:
+          type: number
+        tickets_by_priority:
+          type: object
+          properties:
+            critical:
+              type: integer
+            high:
+              type: integer
+            medium:
+              type: integer
+            low:
+              type: integer
+
+    ErrorResponse:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          type: string
+
+  responses:
+    BadRequest:
+      description: Bad request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ValidationError:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Conflict - resource in unexpected state
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
